@@ -161,7 +161,7 @@ export default function Syllabus() {
       ? `确定删除该节点及其所有子节点？其中 ${attachCount} 个附件会一并删除。`
       : '确定删除该节点及其所有子节点？'
     if (!confirm(tip)) return
-    collectAttachmentIds(target).forEach((id) => deleteAttachment(id).catch(() => {}))
+    collectAttachments(target).forEach((a) => deleteAttachment(a.id, a.storage_key).catch(() => {}))
     const next = removeNode(currentTree, nodeId)
     setSyllabus(subject, next)
   }
@@ -199,16 +199,22 @@ export default function Syllabus() {
 
     setUploading(true)
     const metas = []
+    let offline = 0
     try {
       for (const f of list) {
         const id = genId()
         const type = extOf(f.name)
-        // File 本身就是 Blob，直接交给 IDB，不再走 base64
-        await putAttachment({ id, name: f.name, type, size: f.size, blob: f })
-        metas.push({ id, name: f.name, type, size: f.size })
+        // putAttachment 内部优先上传服务器，失败时退回 IndexedDB 暂存，
+        // 并在返回值里带 pendingUpload 标记 —— 不会抛异常，离线也能继续用
+        const saved = await putAttachment({ id, name: f.name, type, size: f.size, blob: f })
+        if (saved.pendingUpload) offline++
+        const meta = { id, name: f.name, type, size: f.size }
+        // storage_key 是云端的权威标识，同步到其他设备后靠它回源取文件
+        if (saved.storage_key) meta.storage_key = saved.storage_key
+        metas.push(meta)
       }
     } catch (err) {
-      // 写入失败的条目不能进 state，否则界面上会出现点不开的空附件
+      // 只有真正的本地写入失败（如配额满）才会走到这里
       setUploading(false)
       if (metas.length) {
         applyLeaf(nodeId, (n) => ({
@@ -226,7 +232,12 @@ export default function Syllabus() {
       attachments: [...(n.attachments || []), ...metas],
       content: '',
     }))
-    setMessage(`已为节点添加 ${metas.length} 个附件`)
+    setMessage(
+      offline > 0
+        ? `已添加 ${metas.length} 个附件，其中 ${offline} 个暂存本机（联网后自动上传）`
+        : `已为节点添加 ${metas.length} 个附件`,
+      offline > 0,
+    )
   }
 
   // 手写内容：更新该节点的 content；同时清空附件，二者互斥
@@ -234,7 +245,7 @@ export default function Syllabus() {
     const node = findNode(currentTree, nodeId)
     // 覆盖手写内容会丢掉已有附件，先确认
     if (node?.attachments?.length && !confirm('保存手写内容会删除该节点已有的附件，确定继续？')) return
-    collectAttachmentIds(node).forEach((id) => deleteAttachment(id).catch(() => {}))
+    collectAttachments(node).forEach((a) => deleteAttachment(a.id, a.storage_key).catch(() => {}))
     applyLeaf(nodeId, (n) => ({
       ...n,
       content: (text || '').trim() ? text : '',
@@ -244,9 +255,12 @@ export default function Syllabus() {
     setLeafNodeId(null)
   }
 
-  // 删除单个附件：先删实体再改元数据
+  // 删除单个附件：本地 + 云端都清，再改元数据。
+  // storage_key 必须带上，否则云端那份会变成永不被引用的孤儿文件。
   const removeAttachment = async (nodeId, attId) => {
-    await deleteAttachment(attId).catch(() => {})
+    const node = findNode(currentTree, nodeId)
+    const att = (node?.attachments || []).find((a) => a.id === attId)
+    await deleteAttachment(attId, att?.storage_key).catch(() => {})
     applyLeaf(nodeId, (n) => ({
       ...n,
       attachments: (n.attachments || []).filter((a) => a.id !== attId),
@@ -704,16 +718,16 @@ function countNodes(nodes) {
   return nodes.reduce((n, node) => n + 1 + (node.children ? countNodes(node.children) : 0), 0)
 }
 
-// 收集某节点整棵子树的附件 id（删节点时一并清理 IndexedDB）
-function collectAttachmentIds(node) {
+// 收集某节点整棵子树的附件（元数据完整返回，删除时要用到 storage_key）
+function collectAttachments(node) {
   if (!node) return []
-  const ids = (node.attachments || []).map((a) => a.id)
-  for (const child of node.children || []) ids.push(...collectAttachmentIds(child))
-  return ids
+  const list = [...(node.attachments || [])]
+  for (const child of node.children || []) list.push(...collectAttachments(child))
+  return list
 }
 
 function countAttachments(node) {
-  return collectAttachmentIds(node).length
+  return collectAttachments(node).length
 }
 
 function formatSize(bytes) {

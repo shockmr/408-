@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · 考研进度追踪</title>
+<style>
+  /* ── 设计令牌 ─────────────────────────────────────────────
+     主题取自「答题卡 / 准考证」：纸、墨、格线、印章。
+     红色只用于标记位置，不用于行动号召。 */
+  :root {
+    --paper:  #FBFAF7;   /* 卡片纸面 */
+    --desk:   #EDEAE3;   /* 桌面底色 */
+    --ink:    #1A1917;   /* 主文字 / 主按钮 */
+    --ink-2:  #5B5750;   /* 次文字 */
+    --ink-3:  #6E6960;   /* 辅助 / 占位：压到 5.2:1，小字号也读得清 */
+    --ph:     #7A7368;   /* 占位符 4.7:1 —— 规则文字也是信息，不能当装饰 */
+    --line:   #DCD7CD;   /* 格线 */
+    --seal:   #AE3A2D;   /* 印章红，仅标记 */
+
+    --serif: "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+            "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Courier New", monospace;
+
+    --card: 428px;
+    --r: 3px;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html, body { height: 100%; }
+
+  body {
+    margin: 0;
+    font-family: var(--sans);
+    color: var(--ink);
+    background-color: var(--desk);
+    /* 稿纸格线：压到几乎看不见，只提供质地。
+       再加一层柔光落在卡片位置，像台灯照着这张纸 ——
+       避免整屏纹理与卡片争视线。 */
+    background-image:
+      radial-gradient(ellipse 720px 560px at 50% 44%, #F6F4EF 0%, rgba(246,244,239,0) 72%),
+      linear-gradient(to right, rgba(26,25,23,.032) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(26,25,23,.032) 1px, transparent 1px);
+    background-size: 100% 100%, 26px 26px, 26px 26px;
+    display: grid;
+    place-items: center;
+    padding: 32px 20px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* ── 卡片 ───────────────────────────────────────────── */
+  .sheet {
+    position: relative;
+    width: 100%;
+    max-width: var(--card);
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    box-shadow:
+      0 1px 0 rgba(255,255,255,.9) inset,
+      0 1px 2px rgba(26,25,23,.05),
+      0 12px 28px -12px rgba(26,25,23,.16),
+      0 32px 64px -32px rgba(26,25,23,.14);
+    padding: 30px 30px 26px;
+  }
+
+  /* 对角裁切标记 —— 全页唯一的装饰，模拟试卷裁切角标 */
+  .sheet::before,
+  .sheet::after {
+    content: "";
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    border-color: var(--ink-3);
+    border-style: solid;
+    opacity: .5;
+  }
+  .sheet::before { top: 9px;    left: 9px;    border-width: 1px 0 0 1px; }
+  .sheet::after  { bottom: 9px; right: 9px;   border-width: 0 1px 1px 0; }
+
+  /* ── 卡头信息条 ─────────────────────────────────────── */
+  .slip {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    letter-spacing: .08em;
+    color: var(--ink-3);
+    padding-bottom: 11px;
+    border-bottom: 1px solid var(--line);
+  }
+  .slip .no { color: var(--seal); }
+  .slip .ticket { color: var(--ink-2); letter-spacing: .14em; }
+
+  /* ── 标题 ───────────────────────────────────────────── */
+  .head { margin: 22px 0 24px; }
+
+  h1 {
+    font-family: var(--serif);
+    font-size: 26px;
+    line-height: 1.3;
+    font-weight: 600;
+    letter-spacing: .01em;
+    margin: 0 0 7px;
+    color: var(--ink);
+  }
+
+  .lede {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--ink-2);
+  }
+
+  /* ── 标签页切换 ─────────────────────────────────────── */
+  .tabs {
+    display: flex;
+    gap: 22px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 22px;
+  }
+
+  .tab {
+    appearance: none;
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    /* 边框占位压到分隔线之上，避免切换时整行跳动 */
+    margin-bottom: -1px;
+    padding: 0 0 9px;
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--ink-3);
+    cursor: pointer;
+    transition: color .16s ease, border-color .16s ease;
+  }
+
+  .tab:hover { color: var(--ink-2); }
+
+  .tab[aria-selected="true"] {
+    color: var(--ink);
+    border-bottom-color: var(--ink);
+  }
+
+  .tab:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 3px;
+    border-radius: 2px 2px 0 0;
+  }
+
+  /* ── 表单 ───────────────────────────────────────────── */
+  .field { margin-bottom: 15px; }
+
+  .field label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-2);
+    margin-bottom: 6px;
+    letter-spacing: .01em;
+  }
+
+  .field input {
+    width: 100%;
+    height: 42px;
+    padding: 0 12px;
+    font-family: inherit;
+    font-size: 14px;
+    color: var(--ink);
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    transition: border-color .16s ease, box-shadow .16s ease;
+  }
+
+  .field input::placeholder { color: var(--ph); opacity: 1; }
+
+  .field input:hover { border-color: #C9C3B6; }
+
+  .field input:focus {
+    outline: none;
+    border-color: var(--ink);
+    box-shadow: 0 0 0 3px rgba(26,25,23,.07);
+  }
+
+  .field input:disabled {
+    background: var(--desk);
+    color: var(--ink-3);
+    cursor: not-allowed;
+  }
+
+  /* 校验失败：红框 + 红字，红在这里是「批改标记」，合乎主题 */
+  .field.invalid input { border-color: var(--seal); }
+  .field.invalid input:focus { box-shadow: 0 0 0 3px rgba(174,58,45,.1); }
+
+  .hint {
+    display: none;
+    margin-top: 6px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--seal);
+  }
+  .field.invalid .hint { display: block; }
+
+  /* 查看密码 */
+  .peek {
+    position: absolute;
+    right: 1px;
+    top: 1px;
+    height: 40px;
+    padding: 0 12px;
+    font-family: inherit;
+    font-size: 11.5px;
+    color: var(--ink-3);
+    background: none;
+    border: 0;
+    cursor: pointer;
+    border-radius: 0 2px 2px 0;
+  }
+  .peek:hover { color: var(--ink); }
+  .peek:focus-visible { outline: 2px solid var(--ink); outline-offset: -3px; }
+
+  .with-peek { position: relative; }
+  .with-peek input { padding-right: 58px; }
+
+  /* ── 行内选项 ───────────────────────────────────────── */
+  .row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin: 4px 0 20px;
+    font-size: 12.5px;
+  }
+
+  .check {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--ink-2);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  /* 复选框自绘：默认控件与这套纸墨语言格格不入 */
+  .check input {
+    appearance: none;
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    border: 1px solid #C9C3B6;
+    border-radius: 2px;
+    background: #fff;
+    cursor: pointer;
+    position: relative;
+    flex: none;
+    transition: background .14s ease, border-color .14s ease;
+  }
+
+  .check input:checked {
+    background: var(--ink);
+    border-color: var(--ink);
+  }
+
+  /* 勾用两条线画，比插字符稳 */
+  .check input:checked::after {
+    content: "";
+    position: absolute;
+    left: 4.5px;
+    top: 1.5px;
+    width: 4px;
+    height: 8px;
+    border: solid var(--paper);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(42deg);
+  }
+
+  .check input:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .check:hover input { border-color: var(--ink-3); }
+
+  .link {
+    appearance: none;
+    background: none;
+    border: 0;
+    padding: 0;
+    font-family: inherit;
+    font-size: 12.5px;
+    color: var(--ink-2);
+    cursor: pointer;
+    /* 手写感的下划线：offset 让线离字远一点，像笔画的 */
+    text-decoration: underline;
+    text-decoration-color: var(--line);
+    text-underline-offset: 3px;
+    transition: text-decoration-color .16s ease, color .16s ease;
+  }
+  .link:hover { color: var(--ink); text-decoration-color: var(--ink-3); }
+  .link:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 2px; }
+
+  /* ── 主按钮 ─────────────────────────────────────────── */
+  .submit {
+    width: 100%;
+    height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    letter-spacing: .02em;
+    color: var(--paper);
+    background: var(--ink);
+    border: 1px solid var(--ink);
+    border-radius: 2px;
+    cursor: pointer;
+    transition: background .16s ease, transform .12s ease;
+  }
+
+  .submit:hover:not(:disabled) { background: #000; }
+  .submit:active:not(:disabled) { transform: translateY(1px); }
+  .submit:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+  .submit:disabled { opacity: .6; cursor: not-allowed; }
+
+  /* 载入中的转圈 */
+  .spin {
+    width: 13px;
+    height: 13px;
+    border: 1.5px solid rgba(251,250,247,.35);
+    border-top-color: var(--paper);
+    border-radius: 50%;
+    animation: spin .7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ── 反馈区 ─────────────────────────────────────────── */
+  .notice {
+    display: none;
+    align-items: flex-start;
+    gap: 9px;
+    margin-bottom: 16px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    line-height: 1.55;
+    border-radius: 2px;
+  }
+
+  .notice[data-show] { display: flex; }
+
+  .notice[data-tone="error"] {
+    color: #7E2A21;
+    background: #FBF0EE;
+    border: 1px solid #EFD3CE;
+  }
+
+  .notice[data-tone="ok"] {
+    color: #2F4C38;
+    background: #F0F4F0;
+    border: 1px solid #D3DED5;
+  }
+
+  .notice .mark {
+    flex: none;
+    width: 15px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.55;
+    text-align: center;
+    opacity: .75;
+  }
+
+  /* ── 卡脚 ───────────────────────────────────────────── */
+  .foot {
+    margin-top: 22px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    font-size: 11.5px;
+    color: var(--ink-3);
+  }
+
+  .foot .sync { display: inline-flex; align-items: center; gap: 6px; }
+
+  /* 一个小圆点表示"服务在线"，绿色点在这里是状态而非装饰 */
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #7C8C6E;
+    box-shadow: 0 0 0 3px rgba(124,140,110,.14);
+    flex: none;
+  }
+
+  /* ── 响应式 ─────────────────────────────────────────── */
+  @media (max-width: 480px) {
+    body { padding: 16px 12px; align-items: start; padding-top: 32px; }
+    .sheet { padding: 24px 20px 20px; border-radius: 2px; }
+    h1 { font-size: 23px; }
+    .slip { font-size: 9px; letter-spacing: .07em; }
+    .foot { flex-direction: column; align-items: flex-start; gap: 8px; }
+  }
+
+  /* 尊重系统减少动效偏好 */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: .01ms !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+<main class="sheet">
+
+  <div class="slip">
+    <span class="no">NO. 408</span>
+    <span class="ticket">考研进度追踪</span>
+  </div>
+
+  <div class="head">
+    <h1 id="title">继续你的进度</h1>
+    <p class="lede" id="lede">登录后自动载入你在其他设备上的记录。</p>
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="登录或注册">
+    <button class="tab" role="tab" id="tab-login" aria-selected="true"  aria-controls="form-login">登录</button>
+    <button class="tab" role="tab" id="tab-reg"   aria-selected="false" aria-controls="form-reg"   tabindex="-1">注册</button>
+  </div>
+
+  <div class="notice" id="notice" role="status" aria-live="polite">
+    <span class="mark" id="notice-mark">!</span>
+    <span id="notice-text"></span>
+  </div>
+
+  <!-- 登录 -->
+  <form id="form-login" role="tabpanel" aria-labelledby="tab-login" novalidate>
+    <div class="field">
+      <label for="li-email">邮箱</label>
+      <input id="li-email" name="email" type="email" autocomplete="username"
+             placeholder="you@example.com" required>
+      <p class="hint">请输入有效的邮箱地址。</p>
+    </div>
+
+    <div class="field">
+      <label for="li-pass">密码</label>
+      <div class="with-peek">
+        <input id="li-pass" name="password" type="password" autocomplete="current-password"
+               placeholder="至少 8 位" required>
+        <button type="button" class="peek" data-peek="li-pass">显示</button>
+      </div>
+      <p class="hint">请输入密码。</p>
+    </div>
+
+    <div class="row">
+      <label class="check">
+        <input type="checkbox" id="li-remember" checked>
+        <span>记住这台设备</span>
+      </label>
+      <button type="button" class="link" id="forgot">忘记密码？</button>
+    </div>
+
+    <button type="submit" class="submit" id="btn-login">登录</button>
+  </form>
+
+  <!-- 注册 -->
+  <form id="form-reg" role="tabpanel" aria-labelledby="tab-reg" hidden novalidate>
+    <div class="field">
+      <label for="rg-email">邮箱</label>
+      <input id="rg-email" name="email" type="email" autocomplete="username"
+             placeholder="you@example.com" required>
+      <p class="hint">请输入有效的邮箱地址。</p>
+    </div>
+
+    <div class="field">
+      <label for="rg-pass">密码</label>
+      <div class="with-peek">
+        <input id="rg-pass" name="password" type="password" autocomplete="new-password"
+               placeholder="至少 8 位" required>
+        <button type="button" class="peek" data-peek="rg-pass">显示</button>
+      </div>
+      <p class="hint">密码至少 8 位，建议包含字母和数字。</p>
+    </div>
+
+    <div class="field">
+      <label for="rg-pass2">确认密码</label>
+      <input id="rg-pass2" name="password2" type="password" autocomplete="new-password"
+             placeholder="再输入一次" required>
+      <p class="hint">两次输入的密码不一致。</p>
+    </div>
+
+    <div class="row" style="margin-bottom:20px">
+      <label class="check">
+        <input type="checkbox" id="rg-agree">
+        <span>我已阅读并同意服务条款</span>
+      </label>
+    </div>
+
+    <button type="submit" class="submit" id="btn-reg">创建账号</button>
+  </form>
+
+  <div class="foot">
+    <span class="sync"><i class="dot" aria-hidden="true"></i>服务器同步正常</span>
+    <span>v1.1.0</span>
+  </div>
+
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  const tabs   = [$('tab-login'), $('tab-reg')];
+  const panes  = [$('form-login'), $('form-reg')];
+  const title  = $('title');
+  const lede   = $('lede');
+  const notice = $('notice');
+
+  /* ── 提示条 ─────────────────────────────────────────
+     一次只显示一条，消息内容直接说下一步该做什么。 */
+  function say(text, tone) {
+    if (!text) { notice.removeAttribute('data-show'); return; }
+    notice.dataset.tone = tone || 'error';
+    notice.dataset.show = '';
+    $('notice-mark').textContent = tone === 'ok' ? '✓' : '!';
+    $('notice-text').textContent = text;
+  }
+
+  /* ── 面板切换 ─────────────────────────────────────── */
+  function pick(i) {
+    tabs.forEach((t, n) => {
+      t.setAttribute('aria-selected', String(n === i));
+      t.tabIndex = n === i ? 0 : -1;
+    });
+    panes.forEach((p, n) => { p.hidden = n !== i; });
+
+    if (i === 0) {
+      title.textContent = '继续你的进度';
+      lede.textContent  = '登录后自动载入你在其他设备上的记录。';
+    } else {
+      title.textContent = '建立你的档案';
+      lede.textContent  = '只需邮箱和密码，数据随后会自动同步。';
+    }
+    say(null);
+  }
+
+  tabs.forEach((t, i) => t.addEventListener('click', () => pick(i)));
+
+  // 键盘左右方向键切换，符合 tablist 惯例
+  tabs.forEach((t, i) => t.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    e.preventDefault();
+    const n = (i + (e.key === 'ArrowRight' ? 1 : -1) + 2) % 2;
+    pick(n);
+    tabs[n].focus();
+  }));
+
+  /* ── 显示 / 隐藏密码 ─────────────────────────────── */
+  document.querySelectorAll('[data-peek]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = $(btn.dataset.peek);
+      const hidden = input.type === 'password';
+      input.type = hidden ? 'text' : 'password';
+      btn.textContent = hidden ? '隐藏' : '显示';
+      btn.setAttribute('aria-label', hidden ? '隐藏密码' : '显示密码');
+      input.focus();
+    });
+  });
+
+  /* ── 校验 ─────────────────────────────────────────── */
+  const isEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.trim());
+
+  function mark(input, bad) {
+    input.closest('.field').classList.toggle('invalid', bad);
+    input.setAttribute('aria-invalid', bad ? 'true' : 'false');
+    return !bad;
+  }
+
+  // 用户开始改就撤掉红框，不等到下次提交
+  document.querySelectorAll('.field input').forEach((input) => {
+    input.addEventListener('input', () => {
+      if (input.closest('.field').classList.contains('invalid')) mark(input, false);
+    });
+  });
+
+  function busy(btn, on, label) {
+    btn.disabled = on;
+    btn.textContent = '';
+    if (on) {
+      const s = document.createElement('span');
+      s.className = 'spin';
+      s.setAttribute('aria-hidden', 'true');
+      btn.append(s, document.createTextNode(label || '处理中…'));
+    } else {
+      btn.textContent = label || '提交';
+    }
+  }
+
+  /* ── 登录提交 ─────────────────────────────────────── */
+  $('form-login').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    say(null);
+
+    const email = $('li-email');
+    const pass  = $('li-pass');
+
+    const okEmail = mark(email, !isEmail(email.value));
+    const okPass  = mark(pass,  pass.value.length === 0);
+    if (!okEmail) { email.focus(); return; }
+    if (!okPass)  { pass.focus();  return; }
+
+    const btn = $('btn-login');
+    busy(btn, true, '登录中…');
+
+    // 接后端时把这段换成真实请求：
+    //   const r = await fetch(`${API}/auth/login`, {
+    //     method: 'POST',
+    //     headers: { 'Content-Type': 'application/json' },
+    //     body: JSON.stringify({ email: email.value.trim(), password: pass.value })
+    //   })
+    await new Promise((r) => setTimeout(r, 900));
+
+    busy(btn, false, '登录');
+    say('邮箱或密码不正确，请检查后重试。', 'error');
+    pass.focus();
+    pass.select();
+  });
+
+  /* ── 注册提交 ─────────────────────────────────────── */
+  $('form-reg').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    say(null);
+
+    const email = $('rg-email');
+    const pass  = $('rg-pass');
+    const pass2 = $('rg-pass2');
+    const agree = $('rg-agree');
+
+    const okEmail = mark(email, !isEmail(email.value));
+    const okPass  = mark(pass,  pass.value.length < 8);
+    const okPass2 = mark(pass2, pass2.value !== pass.value);
+
+    if (!okEmail) { email.focus(); return; }
+    if (!okPass)  { pass.focus();  return; }
+    if (!okPass2) { pass2.focus(); return; }
+
+    if (!agree.checked) {
+      say('请先勾选同意服务条款，再创建账号。', 'error');
+      agree.focus();
+      return;
+    }
+
+    const btn = $('btn-reg');
+    busy(btn, true, '创建中…');
+
+    await new Promise((r) => setTimeout(r, 900));
+
+    busy(btn, false, '创建账号');
+    say('账号已创建，正在跳转到登录…', 'ok');
+    setTimeout(() => {
+      pick(0);
+      $('li-email').value = email.value.trim();
+      $('li-pass').focus();
+      say('用刚设置的密码登录即可。', 'ok');
+    }, 1100);
+  });
+
+  /* ── 忘记密码 ─────────────────────────────────────── */
+  $('forgot').addEventListener('click', () => {
+    const email = $('li-email');
+    if (!isEmail(email.value)) {
+      mark(email, true);
+      email.focus();
+      say('先填入你的邮箱，我会把重置说明发过去。', 'error');
+      return;
+    }
+    say(`重置说明已发往 ${email.value.trim()}，请查收邮件。`, 'ok');
+  });
+
+  /* ── 首屏不自动聚焦 ─────────────────────────────────
+     自动聚焦会让键盘用户按第一个 Tab 就跳过邮箱框，
+     且触屏上会立刻弹出软键盘遮挡布局。光标交给用户。 */
+})();
+</script>
+
+</body>
+</html>

@@ -1,5 +1,20 @@
 @import "tailwindcss";
 
+/* 登录页专用设计令牌：主题取自「答题卡 / 准考证」。
+   放在 @theme 里，Tailwind v4 会自动生成 bg-paper / text-ink 这类工具类，
+   不必在 JSX 里到处写 arbitrary value。
+   其余页面仍用默认 slate/blue，两者互不干扰 —— 登录页是入口，
+   允许有自己的识别度；刻意缩减到 5 个色值，多一个都不加。 */
+@theme {
+  --color-paper: #fbfaf7; /* 卡片纸面 */
+  --color-desk: #edeae3; /* 桌面底色 */
+  --color-ink: #1a1917; /* 主文字 / 主按钮 */
+  --color-ink-2: #5b5750; /* 次文字 */
+  --color-ink-3: #6e6960; /* 辅助文字（5.2:1） */
+  --color-seal: #ae3a2d; /* 印章红，仅作标记，不做 CTA */
+  --color-rule: #dcd7cd; /* 格线 */
+}
+
 :root {
   font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -10,4 +25,85 @@ body {
   margin: 0;
   background-color: #f8fafc;
   color: #0f172a;
+}
+
+/* 稿纸网格 + 卡片位置的柔光。
+   网格压到 0.032 —— 再深一点整屏纹理会和卡片争视线。
+   reduced-motion 由 Tailwind 的 motion-safe 处理，这里只管静态底纹。 */
+.login-desk {
+  background-color: var(--color-desk);
+  background-image:
+    radial-gradient(ellipse 720px 560px at 50% 44%, #f6f4ef 0%, rgba(246, 244, 239, 0) 72%),
+    linear-gradient(to right, rgba(26, 25, 23, 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(26, 25, 23, 0.032) 1px, transparent 1px);
+  background-size: 100% 100%, 26px 26px, 26px 26px;
+}
+
+/* 对角裁切标记：全页唯一的装饰 */
+.login-sheet::before,
+.login-sheet::after {
+  content: "";
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-style: solid;
+  border-color: var(--color-ink-3);
+  opacity: 0.5;
+}
+.login-sheet::before {
+  top: 9px;
+  left: 9px;
+  border-width: 1px 0 0 1px;
+}
+.login-sheet::after {
+  bottom: 9px;
+  right: 9px;
+  border-width: 0 1px 1px 0;
+}
+
+/* 复选框自绘：默认控件与纸墨语言不搭 */
+.check-box {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border: 1px solid #c9c3b6;
+  border-radius: 2px;
+  background: #fff;
+  cursor: pointer;
+  position: relative;
+  flex: none;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.check-box:hover {
+  border-color: var(--color-ink-3);
+}
+.check-box:checked {
+  background: var(--color-ink);
+  border-color: var(--color-ink);
+}
+/* 勾用两条线画，比插字符更稳（字符在不同字体下位置会偏） */
+.check-box:checked::after {
+  content: "";
+  position: absolute;
+  left: 4.5px;
+  top: 1.5px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--color-paper);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(42deg);
+}
+.check-box:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
+}
+
+/* 输入框聚焦环：用 ink 而非蓝，与登录页同色系 */
+.field-input:focus {
+  outline: none;
+  border-color: var(--color-ink);
+  box-shadow: 0 0 0 3px rgba(26, 25, 23, 0.07);
+}
+.field-input[aria-invalid="true"]:focus {
+  box-shadow: 0 0 0 3px rgba(174, 58, 45, 0.1);
 }

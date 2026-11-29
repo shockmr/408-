@@ -167,13 +167,25 @@ function load() {
 let state = load()
 const listeners = new Set()
 
+// 最近一次序列化结果。同步层要拿整份快照，如果每次都重新 stringify
+// 一份几百 KB 的文档，编辑时长那种高频操作会明显卡。
+// persist() 本来就要序列化一次，顺手缓存下来复用。
+let cachedJSON = null
+
+function snapshotJSON() {
+  if (cachedJSON === null) cachedJSON = JSON.stringify(state)
+  return cachedJSON
+}
+
 // 返回是否落盘成功。失败时上报，页面顶部据此提示。
 function persist() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+    cachedJSON = JSON.stringify(state)
+    localStorage.setItem(STORAGE_KEY, cachedJSON)
     if (lastError && lastError.message.includes('无法保存')) reportError(null)
     return true
   } catch (err) {
+    cachedJSON = null // 落盘失败时缓存不可信，下次重新算
     const isQuota = err && (err.name === 'QuotaExceededError' || err.code === 22)
     reportError(
       isQuota
@@ -193,13 +205,52 @@ export function subscribe(fn) {
   return () => listeners.delete(fn)
 }
 
+// ---------- 本地变更回调（供同步层订阅）----------
+// 与 subscribe 分开：subscribe 用于 React 重渲染，这个用于"要不要推送到云端"。
+// 两者必须分离，否则应用远程数据时会误触发一次上传，进而回环。
+const localChangeListeners = new Set()
+
+export function onLocalChange(fn) {
+  localChangeListeners.add(fn)
+  return () => localChangeListeners.delete(fn)
+}
+
+function notifyLocalChange() {
+  localChangeListeners.forEach((fn) => fn())
+}
+
+// 应用远程数据：先迁移/补字段（旧版本备份里可能缺域），再落盘。
+// 不触发 localChange，避免"收到远端更新 → 又推回远端"的无限回环。
+//
+// 覆盖之前必须留一份本机快照。首次连上同步服务时逻辑上"以云端为准"，
+// 如果云端是另一台设备的旧数据、而本机这份才是最新的，覆盖就是不可逆的丢数据。
+// 有快照就能在「数据备份 → 从自动备份恢复」里退回来。
+export function replaceStateFromRemote(remote) {
+  if (!remote || typeof remote !== 'object') return false
+  const before = snapshotJSON()
+  try {
+    localStorage.setItem(BACKUP_KEY, before)
+  } catch {
+    // 配额满时备份失败，但覆盖本身更重要，继续
+  }
+  state = migrate(remote)
+  cachedJSON = null
+  persist()
+  listeners.forEach((fn) => fn())
+  return snapshotJSON() !== before
+}
+
 // updater 接收一份可随意改动的深拷贝，返回值忽略
 function setState(updater) {
   const draft = clone(state)
+  const before = snapshotJSON()
   updater(draft)
   state = draft
+  cachedJSON = null // 状态变了，缓存作废
   persist()
   listeners.forEach((fn) => fn())
+  // 内容真的变了才通知，避免"打开面板/切页签"这类空操作触发上传
+  if (snapshotJSON() !== before) notifyLocalChange()
 }
 
 export function useStore() {
@@ -256,6 +307,11 @@ function normalizeTree(tree, inlineData) {
             name: a.name,
             type: typeof a.type === 'string' ? a.type : '',
             size: typeof a.size === 'number' ? a.size : 0,
+            // storage_key 是附件在服务器上的标识。不保留这一字段，
+            // 同步到其他设备后就再也找不到文件本体了。
+            ...(typeof a.storage_key === 'string' && a.storage_key
+              ? { storage_key: a.storage_key }
+              : {}),
           })
         }
         if (metas.length) node.attachments = metas
@@ -332,10 +388,47 @@ export async function migrateInlineAttachments() {
   return inlineData.length
 }
 
+// 离线暂存的附件补传成功后，把 storage_key 回填到文档里。
+//
+// 这一步不能省：文件上传成功只改了 IndexedDB 里的记录，而文档里那条附件元数据
+// 仍是"没上云"的样子。不把 key 写回去，推送到服务器的快照里就没有 key，
+// 换设备打开时附件显示成"已丢失"。
+export function patchAttachmentStorageKeys(keyById) {
+  if (!keyById || Object.keys(keyById).length === 0) return 0
+  let patched = 0
+  setState((draft) => {
+    const fix = (att) => {
+      if (!att || !att.id) return
+      const key = keyById[att.id]
+      if (key && att.storage_key !== key) {
+        att.storage_key = key
+        patched++
+      }
+    }
+    const walk = (nodes) => {
+      for (const n of nodes || []) {
+        for (const a of n.attachments || []) fix(a)
+        walk(n.children)
+      }
+    }
+    for (const subject of Object.keys(draft.syllabus || {})) walk(draft.syllabus[subject])
+    // 错题图片也走同一套附件表，id 同样要能对上
+    for (const chapters of Object.values(draft.wrongQuestions || {})) {
+      for (const list of Object.values(chapters || {})) {
+        for (const q of list || []) fix(q.img)
+      }
+    }
+  })
+  return patched
+}
+
 export function resetState() {
   state = clone(seed())
+  cachedJSON = null
   persist()
   listeners.forEach((fn) => fn())
+  // 重置必须同步上去，否则下次拉取会把旧数据又盖回来，用户以为重置没生效
+  notifyLocalChange()
 }
 
 // ---------- 备份 / 恢复 ----------
@@ -366,8 +459,11 @@ export function importJSON(text) {
     // 备份失败继续，导入本身更重要
   }
   state = migrate(parsed)
+  cachedJSON = null
   persist()
   listeners.forEach((fn) => fn())
+  // 导入是用户主动把这份数据当成新的权威版本，要推上去
+  notifyLocalChange()
   return { ok: true }
 }
 

@@ -1,7 +1,9 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 import NavPanel, { ChatPanel } from './components/ChatPanel'
 import { loadChat, saveChat, clearChatStorage, hydrateChat } from './utils/chatStore'
 import BackupPanel from './components/BackupPanel'
+import MigratePanel from './components/MigratePanel'
+import ProfilePanel from './components/ProfilePanel'
 import Timeline from './pages/Timeline'
 import Daily from './pages/Daily'
 import Syllabus from './pages/Syllabus'
@@ -13,6 +15,10 @@ import { buildSystemPrompt } from './agent/systemPrompt'
 import { toolSchemas, getTool, describeToolUse } from './agent/tools'
 import { filesToParts } from './agent/files'
 import { usePersistError, clearPersistError, migrateInlineAttachments } from './store'
+import { startAutoSync, pullInitial, ping, useSyncStatus } from './utils/cloudSync'
+import { SyncIndicator, SyncAlert, ConflictDialog, MobileSyncDot } from './components/SyncBar'
+import LoginPanel from './components/LoginPanel'
+import { refreshAuth, getAuthState, subscribeAuth, logout, getUser } from './utils/auth'
 
 // 构建时由 vite.config.js 从 package.json 注入
 const APP_VERSION = typeof __APP_VERSION__ === 'undefined' ? 'dev' : __APP_VERSION__
@@ -36,7 +42,22 @@ export default function App() {
   const [thinking, setThinking] = useState(false)
   const [needsKey, setNeedsKey] = useState(!getApiKey())
   const [showBackup, setShowBackup] = useState(false)
+  // 冲突弹窗不需要独立的开关状态：它是否显示完全由同步状态决定。
+  // 存成 state 再拿 effect 同步，会多一次渲染，且状态可能与真实情况不一致。
+  const [conflictDismissed, setConflictDismissed] = useState(false)
+  const [showMigrate, setShowMigrate] = useState(false)
+  const [showProfile, setShowProfile] = useState(false)
   const persistError = usePersistError()
+
+  // 登录态。'unknown' 表示还没问过服务器（或断网问不到）——
+  // 这时不要抢先渲染登录页，否则每次刷新都会闪一下登录框。
+  const [authState, setAuthState] = useState(getAuthState)
+  const [user, setUser] = useState(getUser)
+
+  useEffect(() => subscribeAuth(() => {
+    setAuthState(getAuthState())
+    setUser(getUser())
+  }), [])
   // 用 ref 保存最新的 messages，供异步循环里读取（避免闭包拿到旧值）
   const messagesRef = useRef(messages)
   messagesRef.current = messages
@@ -47,16 +68,54 @@ export default function App() {
     saveChat(messages)
   }, [messages])
 
-  // 启动时把旧版内联在 state 里的 base64 附件搬进 IndexedDB，
-  // 否则它们会一直占着 localStorage 的 5MB 配额。
+  // 启动流程：先确认登录态，再搬旧附件，最后连云端。
+  //
+  // 登录必须在同步之前：未登录时打 /sync 只会拿到 401，
+  // 而且会让状态条显示"同步异常"，看起来像坏了。
+  //
+  // 附件迁移放到登录之后：它只动本地 IndexedDB，不依赖网络，
+  // 但没必要在读屏时白跑 —— 用户看不到登录页之前，
+  // 搬几千个 base64 只会拖慢首屏。
+  //
+  // 同步完全失败也不影响使用 —— 仍然是离线优先，本地数据才是读取源，
+  // 失败只体现在状态条上（离线）。后端没起时不弹错、不阻塞。
   useEffect(() => {
-    migrateInlineAttachments()
-      .then((n) => {
-        if (n > 0) console.info(`[附件迁移] 已把 ${n} 个旧附件转入 IndexedDB`)
-      })
-      .catch(() => {
-        // 迁移失败不阻塞使用，附件仍可从旧数据里读
-      })
+    let cancelled = false
+    const boot = async () => {
+      try {
+        await refreshAuth()
+      } catch {
+        // 断网：保持 'unknown'，仍然允许进入（离线可用），
+        // 由同步状态条告诉用户"现在连不上服务器"。
+      }
+      if (cancelled) return
+
+      const authed = getAuthState() === 'authed'
+      if (!authed) return
+
+      const moved = await migrateInlineAttachments().catch(() => 0)
+      if (moved > 0) console.info(`[附件迁移] 已把 ${moved} 个旧附件转入 IndexedDB`)
+      if (cancelled) return
+      await startAutoSync().catch(() => {})
+    }
+    boot()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // 进入冲突状态就弹窗。用订阅而不是轮询：冲突一旦出现必须立刻让用户看到，
+  // 否则后续改动都在"推不上去"的状态下静默累积。
+  //
+  // 冲突状态本身是真实来源，弹窗只是它的投影 —— 用户手动关掉时记一个
+  // dismissed 标记，一旦离开冲突状态就清零，下次再冲突还能弹出来。
+  const syncStatus = useSyncStatus()
+  const showConflict = syncStatus.state === 'conflict' && !conflictDismissed
+
+  const retrySync = useCallback(async () => {
+    // 先探活：后端没起时反复重试没有意义，直接如实报离线
+    const alive = await ping()
+    if (alive) await pullInitial().catch(() => {})
   }, [])
 
   // 把 React 的 message 列表转成 OpenAI messages（含历史 tool_calls / tool 结果）
@@ -313,6 +372,46 @@ export default function App() {
     clearChatStorage()
   }
 
+  // ---- 登录守卫 ----
+  // 三种情况：
+  //   anon    → 画登录面板
+  //   unknown → 还没问到（首次加载 / 断网）。给一个中性的等待态，
+  //             不直接画登录页，否则已登录用户每次刷新都会闪一下登录框。
+  //   authed  → 正常应用
+  if (authState === 'anon') {
+    return (
+      <LoginPanel
+        onDone={() => {
+          // 登录成功后把同步补上：boot 里因为未登录而提前退出了
+          migrateInlineAttachments()
+            .then(() => startAutoSync())
+            .catch(() => {})
+        }}
+      />
+    )
+  }
+
+  if (authState === 'unknown' || authState === 'checking') {
+    return (
+      <div className="login-desk grid min-h-screen place-items-center px-5">
+        <div className="flex flex-col items-center gap-3">
+          <span
+            aria-hidden="true"
+            className="h-5 w-5 animate-spin rounded-full border-2 border-ink-3/25 border-t-ink motion-reduce:animate-none"
+          />
+          <p className="text-[13px] text-ink-2">正在连接服务器…</p>
+          <button
+            type="button"
+            onClick={() => refreshAuth().catch(() => {})}
+            className="text-[12px] text-ink-3 underline decoration-rule underline-offset-[3px] hover:text-ink"
+          >
+            连不上？重试
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="flex h-screen overflow-hidden">
       {/* 左侧栏：导航 + 备份入口 */}
@@ -320,15 +419,61 @@ export default function App() {
         <NavPanel active={page} onChange={setPage} />
         <div className="mt-auto px-3 py-3 border-t border-slate-200">
           <button
+            onClick={() => setShowProfile(true)}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors duration-200 cursor-pointer"
+          >
+            <Icon name="user" className="w-4 h-4" />
+            个人信息
+          </button>
+          <button
             onClick={() => setShowBackup(true)}
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors duration-200 cursor-pointer"
           >
             <Icon name="download" className="w-4 h-4" />
             数据备份
           </button>
-          <p className="px-3 pt-2 text-[11px] text-slate-400 leading-relaxed">
-            数据只存在本机浏览器，建议每周导出一次备份。
+          <button
+            onClick={() => setShowMigrate(true)}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors duration-200 cursor-pointer"
+          >
+            <Icon name="timeline" className="w-4 h-4" />
+            迁移到服务器
+          </button>
+          <SyncIndicator onOpenConflict={() => setConflictDismissed(false)} />
+          <p className="px-3 pt-1 text-[11px] text-slate-400 leading-relaxed">
+            数据自动同步到服务器，多设备共享；仍建议定期导出备份。
           </p>
+
+          {/* 账号：让用户随时知道"现在是哪个账号"，并能主动退出。
+              没有这块的话，换账号只能靠清 Cookie，用户根本做不到。 */}
+          {user && (
+            <div className="mt-2 flex items-center gap-2 rounded-lg border border-slate-200 px-2.5 py-2">
+              <div
+                className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-slate-100 text-[11px] font-medium text-slate-600"
+                aria-hidden="true"
+              >
+                {(user.display_name || user.username || '?').slice(0, 1).toUpperCase()}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[12px] font-medium text-slate-700" title={user.username}>
+                  {user.display_name || user.username}
+                </p>
+                <p className="truncate text-[10.5px] text-slate-400" title={`ID ${user.id}`}>
+                  @{user.username} · ID {user.id}
+                </p>
+              </div>
+              <button
+                onClick={async () => {
+                  if (!confirm('退出登录？本机数据会保留，下次登录自动同步。')) return
+                  await logout().catch(() => {})
+                }}
+                className="flex-none cursor-pointer rounded px-1.5 py-1 text-[11px] text-slate-500 hover:bg-slate-50 hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-blue-500"
+              >
+                退出
+              </button>
+            </div>
+          )}
+
           <p className="px-3 pt-2 text-[11px] text-slate-400">v{APP_VERSION}</p>
         </div>
       </aside>
@@ -352,10 +497,16 @@ export default function App() {
         >
           备份
         </button>
+        {/* 移动端没有侧栏，同步状态只能挤在这一行里；冲突时变成可点的红按钮 */}
+        <div className="shrink-0 flex items-center pl-1 border-l border-slate-200">
+          <MobileSyncDot onOpenConflict={() => setConflictDismissed(false)} />
+        </div>
       </div>
 
       {/* 右侧：内容展示区 */}
       <main className="flex-1 min-w-0 overflow-hidden bg-slate-50 flex flex-col">
+        {/* 离线/同步异常提示：改动不会丢，但要让人知道没上云 */}
+        <SyncAlert onRetry={retrySync} />
         {/* 存储写入失败提示：配额满 / 隐私模式下必须让用户知道改动没落盘 */}
         {persistError && (
           <div className="shrink-0 px-4 py-2 bg-amber-50 border-b border-amber-200 flex items-start gap-2">
@@ -399,6 +550,9 @@ export default function App() {
       </main>
 
       {showBackup && <BackupPanel onClose={() => setShowBackup(false)} />}
+      {showMigrate && <MigratePanel onClose={() => setShowMigrate(false)} />}
+      {showProfile && <ProfilePanel user={user} onClose={() => setShowProfile(false)} />}
+      <ConflictDialog open={showConflict} onClose={() => setConflictDismissed(true)} />
     </div>
   )
 }

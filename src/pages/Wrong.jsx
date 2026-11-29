@@ -57,8 +57,9 @@ export default function Wrong() {
 
   const removeQuestion = async (q) => {
     if (!confirm(`删除错题「${q.topic}」（${q.id}）？`)) return
-    // 图片实体跟着走，否则 IndexedDB 里会留下永远点不到的孤儿文件
-    if (q.img?.id) await deleteAttachment(q.img.id).catch(() => {})
+    // 图片实体跟着走：本地 IndexedDB 与云端各留一份，
+    // 云端那份要靠 storage_key 才能删掉，否则会成为永不被引用的孤儿文件
+    if (q.img?.id) await deleteAttachment(q.img.id, q.img.storage_key).catch(() => {})
     deleteWrongQuestion({ id: q.id })
   }
 
@@ -247,9 +248,11 @@ function AddWrongForm({ subject, chapters, onDone }) {
       if (file) {
         const id = 'qimg_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7)
         const type = (file.name.split('.').pop() || 'jpg').toLowerCase()
-        // 图片实体进 IndexedDB，错题记录里只留元数据
-        await putAttachment({ id, name: file.name, type, size: file.size, blob: file })
+        // 图片优先传到服务器，元数据里带上 storage_key，换设备才能看到图。
+        // 上传失败会退回 IndexedDB 并标 pendingUpload，不影响录入。
+        const saved = await putAttachment({ id, name: file.name, type, size: file.size, blob: file })
         img = { id, name: file.name, type, size: file.size }
+        if (saved.storage_key) img.storage_key = saved.storage_key
       }
     } catch (err) {
       setBusy(false)
