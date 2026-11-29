@@ -1,0 +1,47 @@
+# 考研进度 API —— systemd 服务单元
+#
+# 安装：
+#   sudo cp deploy/kaoyan-api.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now kaoyan-api
+#
+# 只监听 127.0.0.1，外部流量一律经 Caddy 转入 ——
+# v1.2.0 起接口有 Cookie 会话鉴权，但仍不应直接暴露公网：
+# 裸端口没有 TLS，Cookie 会在明文里走。
+
+[Unit]
+Description=Kaoyan Progress API (study-progress-app backend)
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/kaoyan-progress/server
+
+# 环境变量集中放 /etc/kaoyan-api.env，避免混进版本库。
+# 里面至少要有 ENV=prod，让应用不自动建表，改由 alembic 接管。
+EnvironmentFile=-/etc/kaoyan-api.env
+
+ExecStart=/home/ubuntu/kaoyan-progress/server/.venv/bin/python -m uvicorn app.main:app \
+    --host 127.0.0.1 --port 8001 --workers 1 --proxy-headers
+
+# 整份文档走 CAS，并发写会互相冲突；SQLite 也不适合多写者。
+# workers 必须保持 1。要横向扩展先换 PostgreSQL 再谈多进程。
+Restart=always
+RestartSec=3
+
+# 收紧权限：只需要读自己的目录、写 data/ 和 data/files/
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ubuntu/kaoyan-progress/server/data
+
+# 日志走 journald，用 journalctl -u kaoyan-api -f 查看
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=kaoyan-api
+
+[Install]
+WantedBy=multi-user.target
