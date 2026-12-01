@@ -604,4 +604,51 @@ class ProfileOut(ORMBase):
     updated_at: dt.datetime
 
 
+# ---------------------------------------------------------------------------
+# API Key（第三方客户端凭据）
+# ---------------------------------------------------------------------------
+
+# 与 crud/apikeys.py 的 VALID_SCOPES 保持同一份口径
+ApiKeyScope = Literal["read", "write"]
+
+
+class ApiKeyCreate(BaseModel):
+    """签发请求。
+
+    刻意不提供 user_id —— 给谁签发由登录态决定，客户端无法指定。
+    """
+
+    name: Annotated[str, Field(max_length=64)] = ""
+    scope: ApiKeyScope = "read"
+    expires_at: dt.datetime | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _clean(cls, v: str | None) -> str:
+        return _strip(v) if isinstance(v, str) else ""
+
+
+class ApiKeyOut(ORMBase):
+    """key 列表项。含明文前缀便于辨认，绝不含 key_hash。"""
+
+    id: int
+    name: str
+    key_prefix: str
+    scope: str
+    expires_at: dt.datetime | None = None
+    revoked_at: dt.datetime | None = None
+    last_used_at: dt.datetime | None = None
+    created_at: dt.datetime
+
+
+class ApiKeyCreatedOut(ApiKeyOut):
+    """签发响应。比 ApiKeyOut 多一个 plaintext。
+
+    **只在这一个响应里出现一次**，服务端不存明文，无法再次获取。
+    """
+
+    plaintext: str
+    warning: str = "请立即保存，此 Key 不会再次显示"
+
+
 SyllabusTreeOut.model_rebuild()

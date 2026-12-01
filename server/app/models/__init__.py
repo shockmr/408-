@@ -4,6 +4,7 @@
 否则 Base.metadata 里是空的，迁移脚本会生成一个"删掉所有表"的反向脚本。
 """
 
+from app.models.apikey import ApiKey
 from app.models.base import Base, TimestampMixin
 from app.models.daily import DailyLog, DailyTask, StudyDuration
 from app.models.document import DEFAULT_DOC_KEY, Document
@@ -43,4 +44,5 @@ __all__ = [
     "UserSession",
     "AttachmentBlob",
     "DocumentOwner",
+    "ApiKey",
 ]
