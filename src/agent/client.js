@@ -72,19 +72,45 @@ export function getConfig() {
   return { apiKey, baseUrl: getBaseUrl(), model: getModel() }
 }
 
+// 单次请求的默认超时。原来没有超时，中转站一旦不返回，界面就会永久停在「…」，
+// 用户完全看不出是卡死还是还在想。
+export const DEFAULT_TIMEOUT_MS = 120000
+
 // 单轮非流式调用。传入 OpenAI 兼容的 request body（不含 model，这里统一注入）
-// 返回完整 JSON。超时会由调用方按需处理。
-export async function chatCompletion(body) {
+// 返回完整 JSON。超时/连不上会抛出可读错误，由调用方展示。
+export async function chatCompletion(body, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const { apiKey, baseUrl, model } = getConfig()
   const url = baseUrl.replace(/\/+$/, '') + '/chat/completions'
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({ ...body, model }),
-  })
+
+  // AbortController 是浏览器原生的「定时器 + 中断开关」：到点自动掐断 fetch
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+
+  let res
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({ ...body, model }),
+      signal: ctrl.signal,
+    })
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error(
+        `请求超时：${Math.round(timeoutMs / 1000)} 秒内中转站没有返回。可能是模型排队、网络被拦截，或代理异常。`
+      )
+    }
+    // 浏览器把 DNS/CORS/代理/断网都归成 TypeError: Failed to fetch
+    throw new Error(
+      `无法连接中转站（${baseUrl}）：${err?.message || err}。若浏览器开了代理或拦截插件，请确认它没有拦这个域名。`
+    )
+  } finally {
+    clearTimeout(timer)
+  }
+
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     throw new Error(`中转站返回 ${res.status}：${text.slice(0, 300)}`)

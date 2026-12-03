@@ -651,4 +651,46 @@ class ApiKeyCreatedOut(ApiKeyOut):
     warning: str = "请立即保存，此 Key 不会再次显示"
 
 
+# ---------------- Dify 后台管理器 ----------------
+
+
+class DifyBindIn(BaseModel):
+    """绑定请求。密码允许留空——表示只改邮箱、沿用已存的密码。"""
+
+    email: Annotated[str, Field(max_length=254)]
+    password: Annotated[str, Field(max_length=128)] = ""
+
+    @field_validator("email")
+    @classmethod
+    def _check_email(cls, v: str) -> str:
+        v = _strip(v).lower()
+        # 只做最基本的形状校验：Dify 自己的账号体系不强制 RFC 5322，
+        # 这里卡太死会把合法账号挡在门外
+        if "@" not in v or v.startswith("@") or v.endswith("@"):
+            raise ValueError("邮箱格式不正确")
+        return v
+
+
+class DifyStatusOut(BaseModel):
+    """绑定状态。前端用它决定是显示「打开」还是「先绑定」。"""
+
+    dify_base_url: str
+    configured: bool  # 后端是否配好了 Dify 地址
+    bound: bool
+    email: str | None = None
+    status: str | None = None
+    last_login_at: dt.datetime | None = None
+    last_error: str | None = None
+
+
+class DifyHandoffOut(BaseModel):
+    """跳转结果。url 是浏览器应该新开标签访问的地址。"""
+
+    url: str
+    email: str
+    # 是否把登录 Cookie 一并下发成功。false 时前端应提示"需要在 Dify 里登录一次"
+    auto_login: bool
+    message: str = ""
+
+
 SyllabusTreeOut.model_rebuild()

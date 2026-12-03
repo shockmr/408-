@@ -6,6 +6,7 @@ from app.api.v1 import (
     apikeys,
     auth,
     daily,
+    dify,
     exams,
     files,
     meta,
@@ -20,6 +21,7 @@ api_router = APIRouter()
 api_router.include_router(meta.router, tags=["元信息"])
 api_router.include_router(auth.router, prefix="/auth", tags=["账号"])
 api_router.include_router(apikeys.router, prefix="/keys", tags=["API Key"])
+api_router.include_router(dify.router, prefix="/dify", tags=["Dify 后台管理器"])
 api_router.include_router(sync.router, prefix="/sync", tags=["文档同步"])
 api_router.include_router(files.router, prefix="/files", tags=["附件"])
 api_router.include_router(subjects.router, prefix="/subjects", tags=["科目"])

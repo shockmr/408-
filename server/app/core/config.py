@@ -45,6 +45,19 @@ class Settings(BaseSettings):
     # 然后用 cli.py create-user 手工建账号。
     ALLOW_REGISTER: bool = True
 
+    # ---------------- Dify 打通（后台管理器） ----------------
+    # Dify 的对外地址。本机自建时就是 http://localhost（nginx 80 端口）。
+    # 注意：Cookie 不区分端口，所以这里用 localhost 还是 localhost:80 都行，
+    # 但**主机名**必须和前端访问 Dify 时一致（localhost ≠ 127.0.0.1）。
+    DIFY_BASE_URL: str = "http://localhost"
+
+    # 调 Dify Console API 的超时（秒）。Dify 冷启动时首次登录会比较慢。
+    DIFY_TIMEOUT: int = 20
+
+    # 可逆加密用的主密钥（core/secretbox.py）。**必须改掉默认值**，
+    # 换了它已存的 Dify 密码就解不开了（需要重新绑定）。
+    SECRET_KEY: str = "dev-insecure-secret-change-me"
+
     @field_validator("DATABASE_URL")
     @classmethod
     def _ensure_sqlite_dir(cls, v: str) -> str:

@@ -7,6 +7,7 @@
 from app.models.apikey import ApiKey
 from app.models.base import Base, TimestampMixin
 from app.models.daily import DailyLog, DailyTask, StudyDuration
+from app.models.dify import DifyAccount
 from app.models.document import DEFAULT_DOC_KEY, Document
 from app.models.exam import (
     Exam,
@@ -45,4 +46,5 @@ __all__ = [
     "AttachmentBlob",
     "DocumentOwner",
     "ApiKey",
+    "DifyAccount",
 ]

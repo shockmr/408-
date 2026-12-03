@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import NavPanel, { ChatPanel } from './components/ChatPanel'
 import { loadChat, saveChat, clearChatStorage, hydrateChat } from './utils/chatStore'
 import BackupPanel from './components/BackupPanel'
+import DifyPanel from './components/DifyPanel'
 import MigratePanel from './components/MigratePanel'
 import ProfilePanel from './components/ProfilePanel'
 import Timeline from './pages/Timeline'
@@ -47,6 +48,7 @@ export default function App() {
   const [conflictDismissed, setConflictDismissed] = useState(false)
   const [showMigrate, setShowMigrate] = useState(false)
   const [showProfile, setShowProfile] = useState(false)
+  const [showDify, setShowDify] = useState(false)
   const persistError = usePersistError()
 
   // 登录态。'unknown' 表示还没问过服务器（或断网问不到）——
@@ -153,9 +155,19 @@ export default function App() {
   }
 
   // 主循环：调 API，处理 tool_calls。返回给 UI 的最终文本。
+  // 必须设轮次上限：只有 read 工具时会 continue 再问一次，模型若一直只调工具不给文本，
+  // 原来这种 for(;;) 会无限循环，界面就永久停在「…」。
+  const MAX_TOOL_ROUNDS = 6
+
   async function runLoop(initialApiMessages) {
     let apiMessages = initialApiMessages
-    for (;;) {
+    for (let round = 1; ; round += 1) {
+      if (round > MAX_TOOL_ROUNDS) {
+        throw new Error(
+          `助手连续 ${MAX_TOOL_ROUNDS} 轮都在调用工具、始终没给出回答，已中止以免无限循环。把问题说得更具体一点再试一次。`
+        )
+      }
+      console.debug(`[agent] 第 ${round} 轮请求，消息数 ${apiMessages.length}`)
       const resp = await chatCompletion({
         messages: [{ role: 'system', content: buildSystemPrompt() }, ...apiMessages],
         tools: toolSchemas,
@@ -439,6 +451,16 @@ export default function App() {
             <Icon name="timeline" className="w-4 h-4" />
             迁移到服务器
           </button>
+          {/* 后台管理器：考研账号 ↔ Dify 账号的打通入口。
+              放在"服务器相关"这一组的最后，因为它同样属于"平台级"操作，
+              而不是日常记账，混进上面的功能导航会干扰使用节奏。 */}
+          <button
+            onClick={() => setShowDify(true)}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors duration-200 cursor-pointer"
+          >
+            <Icon name="settings" className="w-4 h-4" />
+            后台管理器
+          </button>
           <SyncIndicator onOpenConflict={() => setConflictDismissed(false)} />
           <p className="px-3 pt-1 text-[11px] text-slate-400 leading-relaxed">
             数据自动同步到服务器，多设备共享；仍建议定期导出备份。
@@ -552,6 +574,7 @@ export default function App() {
       {showBackup && <BackupPanel onClose={() => setShowBackup(false)} />}
       {showMigrate && <MigratePanel onClose={() => setShowMigrate(false)} />}
       {showProfile && <ProfilePanel user={user} onClose={() => setShowProfile(false)} />}
+      {showDify && <DifyPanel onClose={() => setShowDify(false)} />}
       <ConflictDialog open={showConflict} onClose={() => setConflictDismissed(true)} />
     </div>
   )
